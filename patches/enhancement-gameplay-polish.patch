@@ -1,0 +1,1321 @@
+diff --git a/scripts/enemy/enemy.gd b/scripts/enemy/enemy.gd
+--- a/scripts/enemy/enemy.gd
++++ b/scripts/enemy/enemy.gd
+@@ -1,251 +1,267 @@
+-extends CharacterBody2D
+-
+-const HIT_DAMAGE_SFX: AudioStream = preload("res://assets/audio/sfx/hit_damage.wav")
+-const ENEMY_EXPLOSION_PARTICLES_SCENE: PackedScene = preload("res://scenes/enemy_explosion_particles.tscn")
+-
+-@export_group("Navigation Settings")
+-## The movement speed of the entity
+-@export var movement_speed: float = 8000.0
+-## The target node to move to
+-@export var movement_target: Node2D
+-
+-## Reference to the navigation agent node.
+-## A NavigationAgent2D node must be added to your scene and referenced here in order-
+-## to communicate with the navigation server.
+-@onready var navigation_agent: NavigationAgent2D = $NavigationAgent2D
+-## Reference to the recalculation timer.
+-@onready var recalc_timer: Timer = $RecalcTimer
+-
+-var on_nav_link: bool = false
+-var nav_link_end_position: Vector2
+-
+-@export_group("Enemy Stats")
+-var health: int = 3
+-var damage: int = 1
+-var attack_cooldown: float = .5
+-@export var enemy_stats: EnemyStats
+-@onready var attack_timer: Timer = $AttackTimer
+-
+-var player_in_range: Player = null
+-@onready var hitbox_area: CollisionShape2D = $Hitbox/CollisionShape2D
+-@onready var sprite: AnimatedSprite2D = $AnimatedSprite2D
+-
+-var _base_movement_speed: float = 0.0
+-var _is_slowed: bool = false
+-var _slow_timer: float = 0.0
+-var _active_slow_amount: float = 1.0
+-var _damage_immunity_timer: float = 0.0
+-var _damage_immunity_duration: float = 0.5
+-var _damage_flash_tween: Tween
+-var _spawn_tween: Tween
+-var score_value: int = 10
+-
+-func _ready():
+-	# Connect signals
+-	recalc_timer.timeout.connect(_on_recalc_timer_timeout)
+-	navigation_agent.link_reached.connect(_on_navigation_link_reached)
+-	navigation_agent.waypoint_reached.connect(_on_waypoint_reached)
+-	navigation_agent.velocity_computed.connect(_on_velocity_computed)
+-
+-	# These values need to be adjusted according to the actor's speed, -
+-	# the navigation layout, and the actor's collision shape.
+-	navigation_agent.path_desired_distance = 4.0
+-	navigation_agent.target_desired_distance = 4.0
+-
+-	# On the first frame the NavigationServer map has not-
+-	# yet been synchronized; region data and any path query will return empty.
+-	# Wait for the NavigationServer synchronization by awaiting one frame in the script.
+-	# Make sure to not await during _ready.
+-	call_deferred("actor_setup")
+-
+-	# hitbox_area.body_entered.connect(_on_hitbox_body_entered)
+-	# hitbox_area.body_exited.connect(_on_hitbox_body_exited)
+-	attack_timer.timeout.connect(_on_attack_timer_timeout)
+-
+-	_apply_enemy_stats()
+-
+-	_damage_immunity_duration = 0.5 + UpgradeManager.get_stat_add("enemy_immunity")
+-
+-	sprite.flip_h = false
+-	sprite.play("default")
+-	_play_spawn_animation()
+-
+-func _apply_enemy_stats() -> void:
+-	var stats: EnemyStats = enemy_stats
+-	if stats == null:
+-		stats = EnemyStats.new()
+-
+-	# Setup stats from the assigned resource, falling back to the resource defaults.
+-	health = stats.health
+-	damage = stats.damage
+-	score_value = stats.score_value
+-	if stats.sprite_frames != null:
+-		sprite.sprite_frames = stats.sprite_frames
+-
+-	sprite.scale = Vector2.ZERO
+-
+-	if hitbox_area.shape is CircleShape2D:
+-		(hitbox_area.shape as CircleShape2D).radius = stats.hitbox_radius
+-
+-	attack_timer.wait_time = stats.attack_cooldown
+-
+-	_base_movement_speed = movement_speed
+-	movement_speed = _base_movement_speed * stats.movement_speed_multiplier
+-
+-func _process(delta: float) -> void:
+-	if _damage_immunity_timer > 0.0:
+-		_damage_immunity_timer -= delta
+-
+-	if _is_slowed:
+-		_slow_timer -= delta
+-		if _slow_timer <= 0.0:
+-			_is_slowed = false
+-			movement_speed = _base_movement_speed
+-
+-
+-func _physics_process(delta):
+-	# Returns if we've reached the end of the path.
+-	if navigation_agent.is_navigation_finished():
+-		return
+-
+-	# Get the next path point from the navigation agent.
+-	var current_agent_position: Vector2 = global_position
+-	var next_path_position: Vector2 = navigation_agent.get_next_path_position()
+-
+-	# Calculate the velocity to move towards the next path point.
+-	var new_velocity = current_agent_position.direction_to(next_path_position) * movement_speed * delta
+-	if navigation_agent.avoidance_enabled:
+-		navigation_agent.set_velocity(new_velocity)
+-	else:
+-		_on_velocity_computed(new_velocity)
+-
+-## Setup the navigation agent.
+-func actor_setup():
+-	# Wait for the first physics frame so the NavigationServer can sync.
+-	await get_tree().physics_frame
+-	set_target_position(movement_target.position)
+-
+-## Set the target position of the navigation agent.
+-func set_target_position(target_position: Vector2 = Vector2.ZERO) -> void:
+-	navigation_agent.target_position = target_position
+-
+-## Called when the recalculation timer times out.
+-func _on_recalc_timer_timeout() -> void:
+-	if not on_nav_link:
+-		set_target_position(movement_target.position)
+-
+-## Called when a navigation link has been reached.
+-func _on_navigation_link_reached(details: Dictionary) -> void:
+-	on_nav_link = true # Temporarily disable recalculation to prevent jittering.
+-	nav_link_end_position = details.link_exit_position
+-
+-## Called when a waypoint has been reached.
+-func _on_waypoint_reached(details: Dictionary) -> void:
+-	# This next line checks the distance to the waypoint with a threshhold.
+-	# If the distance is less than 5.0, then the waypoint has been reached.
+-	# This check produces unexpected results when comparing vectors directly.
+-	if details.position.distance_to(nav_link_end_position) < 5.0:
+-		on_nav_link = false
+-
+-## Called when the navigation agent reports a new velocity.
+-func _on_velocity_computed(safe_velocity: Vector2):
+-	velocity = safe_velocity
+-
+-	if absf(safe_velocity.x) > 0.01:
+-		sprite.flip_h = safe_velocity.x < 0.0
+-
+-	move_and_slide()
+-
+-
+-func _on_hitbox_body_entered(body: Node2D) -> void:
+-	if body is Player:
+-		print("Player entered hitbox")
+-		player_in_range = body
+-		_deal_damage()
+-		attack_timer.start()
+-
+-func _on_hitbox_body_exited(body: Node2D) -> void:
+-	if body == player_in_range:
+-		player_in_range = null
+-		attack_timer.stop()
+-
+-func _on_attack_timer_timeout() -> void:
+-	_deal_damage()
+-
+-func _deal_damage() -> void:
+-	if is_instance_valid(player_in_range):
+-			player_in_range.take_damage(damage)
+-
+-
+-func _on_hurt_box_area_entered(area: Area2D) -> void:
+-	if _damage_immunity_timer > 0.0:
+-		return
+-
+-	var projectile := area as Projectile
+-	print(area, "Taking damage...", projectile.damage)
+-	if projectile == null:
+-		return
+-	if projectile.damage <= 0:
+-		return
+-
+-	health -= projectile.damage
+-	_play_damage_feedback()
+-	_damage_immunity_timer = _damage_immunity_duration
+-	_is_slowed = true
+-	_slow_timer = projectile.slow_duration
+-	_active_slow_amount = projectile.slow_amount
+-	movement_speed = _base_movement_speed * _active_slow_amount
+-
+-	if health <= 0:
+-		_spawn_death_particles()
+-		queue_free()
+-		ScoreManager.add_score(score_value)
+-
+-
+-func _play_damage_feedback() -> void:
+-	if _damage_flash_tween != null:
+-		_damage_flash_tween.kill()
+-
+-	sprite.modulate = Color(2.0, 2.0, 2.0, 1.0)
+-	_damage_flash_tween = create_tween()
+-	_damage_flash_tween.tween_property(sprite, "modulate", Color.WHITE, 0.1)
+-
+-	if SfxManager != null:
+-		var sfx_player := SfxManager.play_sfx(HIT_DAMAGE_SFX, &"SFX", 0.0, false, false)
+-		if is_instance_valid(sfx_player):
+-			sfx_player.pitch_scale = 0.88
+-
+-	var camera := get_viewport().get_camera_2d()
+-	if camera != null and camera.has_method("shake"):
+-		camera.call("shake", 0.65, 0.08)
+-
+-
+-func _play_spawn_animation() -> void:
+-	if _spawn_tween != null:
+-		_spawn_tween.kill()
+-
+-	sprite.scale = Vector2.ZERO
+-	_spawn_tween = create_tween()
+-	_spawn_tween.set_trans(Tween.TRANS_BACK)
+-	_spawn_tween.set_ease(Tween.EASE_OUT)
+-	var stats: EnemyStats = enemy_stats
+-	if stats == null:
+-		stats = EnemyStats.new()
+-	_spawn_tween.tween_property(sprite, "scale", stats.sprite_scale, 0.18)
+-
+-
+-func _spawn_death_particles() -> void:
+-	if ENEMY_EXPLOSION_PARTICLES_SCENE == null:
+-		return
+-
+-	var explosion_particles := ENEMY_EXPLOSION_PARTICLES_SCENE.instantiate() as Node2D
+-	if explosion_particles == null:
+-		return
+-
+-	explosion_particles.global_position = global_position
+-
+-	var scene_root := get_tree().current_scene
+-	if scene_root == null:
+-		scene_root = get_tree().root
+-
+-	scene_root.add_child(explosion_particles)
++extends CharacterBody2D
++
++const HIT_DAMAGE_SFX: AudioStream = preload("res://assets/audio/sfx/hit_damage.wav")
++const ENEMY_EXPLOSION_PARTICLES_SCENE: PackedScene = preload("res://scenes/enemy_explosion_particles.tscn")
++
++@export_group("Navigation Settings")
++## The movement speed of the entity
++@export var movement_speed: float = 8000.0
++## The target node to move to
++@export var movement_target: Node2D
++
++## Reference to the navigation agent node.
++## A NavigationAgent2D node must be added to your scene and referenced here in order-
++## to communicate with the navigation server.
++@onready var navigation_agent: NavigationAgent2D = $NavigationAgent2D
++## Reference to the recalculation timer.
++@onready var recalc_timer: Timer = $RecalcTimer
++
++var on_nav_link: bool = false
++var nav_link_end_position: Vector2
++
++@export_group("Enemy Stats")
++var health: int = 3
++var damage: int = 1
++var attack_cooldown: float = .5
++@export var enemy_stats: EnemyStats
++@onready var attack_timer: Timer = $AttackTimer
++
++var player_in_range: Player = null
++@onready var hitbox_area: CollisionShape2D = $Hitbox/CollisionShape2D
++@onready var sprite: AnimatedSprite2D = $AnimatedSprite2D
++
++var _base_movement_speed: float = 0.0
++var _is_slowed: bool = false
++var _slow_timer: float = 0.0
++var _active_slow_amount: float = 1.0
++var _damage_immunity_timer: float = 0.0
++var _damage_immunity_duration: float = 0.5
++var _damage_flash_tween: Tween
++var _spawn_tween: Tween
++var score_value: int = 10
++
++func _ready():
++	# Connect signals
++	recalc_timer.timeout.connect(_on_recalc_timer_timeout)
++	navigation_agent.link_reached.connect(_on_navigation_link_reached)
++	navigation_agent.waypoint_reached.connect(_on_waypoint_reached)
++	navigation_agent.velocity_computed.connect(_on_velocity_computed)
++
++	# These values need to be adjusted according to the actor's speed, -
++	# the navigation layout, and the actor's collision shape.
++	navigation_agent.path_desired_distance = 4.0
++	navigation_agent.target_desired_distance = 4.0
++
++	# On the first frame the NavigationServer map has not-
++	# yet been synchronized; region data and any path query will return empty.
++	# Wait for the NavigationServer synchronization by awaiting one frame in the script.
++	# Make sure to not await during _ready.
++	call_deferred("actor_setup")
++
++	# hitbox_area.body_entered.connect(_on_hitbox_body_entered)
++	# hitbox_area.body_exited.connect(_on_hitbox_body_exited)
++	attack_timer.timeout.connect(_on_attack_timer_timeout)
++
++	_apply_enemy_stats()
++
++	_damage_immunity_duration = 0.5 + UpgradeManager.get_stat_add("enemy_immunity")
++
++	sprite.flip_h = false
++	sprite.play("default")
++	_play_spawn_animation()
++
++func _apply_enemy_stats() -> void:
++	var stats: EnemyStats = enemy_stats
++	if stats == null:
++		stats = EnemyStats.new()
++
++	# Setup stats from the assigned resource, falling back to the resource defaults.
++	health = stats.health
++	damage = stats.damage
++	score_value = stats.score_value
++	if stats.sprite_frames != null:
++		sprite.sprite_frames = stats.sprite_frames
++
++	sprite.scale = Vector2.ZERO
++
++	if hitbox_area.shape is CircleShape2D:
++		(hitbox_area.shape as CircleShape2D).radius = stats.hitbox_radius
++
++	attack_timer.wait_time = stats.attack_cooldown
++
++	_base_movement_speed = movement_speed
++	movement_speed = _base_movement_speed * stats.movement_speed_multiplier
++
++func _process(delta: float) -> void:
++	if _damage_immunity_timer > 0.0:
++		_damage_immunity_timer -= delta
++
++	if _is_slowed:
++		_slow_timer -= delta
++		if _slow_timer <= 0.0:
++			_is_slowed = false
++			movement_speed = _base_movement_speed
++
++
++func _physics_process(delta):
++	# Returns if we've reached the end of the path.
++	if navigation_agent.is_navigation_finished():
++		return
++
++	# Get the next path point from the navigation agent.
++	var current_agent_position: Vector2 = global_position
++	var next_path_position: Vector2 = navigation_agent.get_next_path_position()
++
++	# Calculate the velocity to move towards the next path point.
++	var new_velocity = current_agent_position.direction_to(next_path_position) * movement_speed * delta
++	if navigation_agent.avoidance_enabled:
++		navigation_agent.set_velocity(new_velocity)
++	else:
++		_on_velocity_computed(new_velocity)
++
++## Setup the navigation agent.
++func actor_setup():
++	# Wait for the first physics frame so the NavigationServer can sync.
++	await get_tree().physics_frame
++	if not is_instance_valid(movement_target):
++		push_warning("Enemy: movement_target is not assigned.")
++		return
++	set_target_position(movement_target.global_position)
++
++## Set the target position of the navigation agent.
++func set_target_position(target_position: Vector2 = Vector2.ZERO) -> void:
++	navigation_agent.target_position = target_position
++
++## Called when the recalculation timer times out.
++func _on_recalc_timer_timeout() -> void:
++	if not on_nav_link and is_instance_valid(movement_target):
++		set_target_position(movement_target.global_position)
++
++## Called when a navigation link has been reached.
++func _on_navigation_link_reached(details: Dictionary) -> void:
++	on_nav_link = true # Temporarily disable recalculation to prevent jittering.
++	nav_link_end_position = details.link_exit_position
++
++## Called when a waypoint has been reached.
++func _on_waypoint_reached(details: Dictionary) -> void:
++	# This next line checks the distance to the waypoint with a threshhold.
++	# If the distance is less than 5.0, then the waypoint has been reached.
++	# This check produces unexpected results when comparing vectors directly.
++	if details.position.distance_to(nav_link_end_position) < 5.0:
++		on_nav_link = false
++
++## Called when the navigation agent reports a new velocity.
++func _on_velocity_computed(safe_velocity: Vector2):
++	velocity = safe_velocity
++
++	if absf(safe_velocity.x) > 0.01:
++		sprite.flip_h = safe_velocity.x < 0.0
++
++	move_and_slide()
++
++
++func _on_hitbox_body_entered(body: Node2D) -> void:
++	if body is Player:
++		print("Player entered hitbox")
++		player_in_range = body
++		_deal_damage()
++		attack_timer.start()
++
++func _on_hitbox_body_exited(body: Node2D) -> void:
++	if body == player_in_range:
++		player_in_range = null
++		attack_timer.stop()
++
++func _on_attack_timer_timeout() -> void:
++	_deal_damage()
++
++func _deal_damage() -> void:
++	if is_instance_valid(player_in_range):
++			player_in_range.take_damage(damage)
++
++
++func _on_hurt_box_area_entered(area: Area2D) -> void:
++	if _damage_immunity_timer > 0.0:
++		return
++
++	var projectile := area as Projectile
++	if projectile == null or projectile.damage <= 0:
++		return
++	if projectile.is_queued_for_deletion():
++		return
++
++	health -= projectile.damage
++	_spawn_damage_number(projectile.damage)
++	_play_damage_feedback()
++	_damage_immunity_timer = _damage_immunity_duration
++	_is_slowed = true
++	_slow_timer = projectile.slow_duration
++	_active_slow_amount = projectile.slow_amount
++	movement_speed = _base_movement_speed * _active_slow_amount
++
++	if health <= 0:
++		_spawn_death_particles()
++		queue_free()
++		ScoreManager.add_score(score_value)
++
++
++func _spawn_damage_number(amount: int) -> void:
++	var damage_number := preload("res://scenes/floating_damage_number.tscn").instantiate()
++	var scene_root := get_tree().current_scene
++	if scene_root == null:
++		scene_root = get_tree().root
++	scene_root.add_child(damage_number)
++	damage_number.global_position = global_position
++	damage_number.show_damage(amount)
++
++
++func _play_damage_feedback() -> void:
++	if _damage_flash_tween != null:
++		_damage_flash_tween.kill()
++
++	sprite.modulate = Color(2.0, 2.0, 2.0, 1.0)
++	_damage_flash_tween = create_tween()
++	_damage_flash_tween.tween_property(sprite, "modulate", Color.WHITE, 0.1)
++
++	if SfxManager != null:
++		# Prevent dense combat from exhausting the shared one-shot audio pool.
++		var sfx_player := SfxManager.play_sfx_limited(
++			HIT_DAMAGE_SFX, &"SFX", 0.0, false, true, 0.035, 4, &"enemy_hit"
++		)
++		if is_instance_valid(sfx_player):
++			sfx_player.pitch_scale *= 0.88
++
++	var camera := get_viewport().get_camera_2d()
++	if camera != null and camera.has_method("shake"):
++		camera.call("shake", 0.65, 0.08)
++
++
++func _play_spawn_animation() -> void:
++	if _spawn_tween != null:
++		_spawn_tween.kill()
++
++	sprite.scale = Vector2.ZERO
++	_spawn_tween = create_tween()
++	_spawn_tween.set_trans(Tween.TRANS_BACK)
++	_spawn_tween.set_ease(Tween.EASE_OUT)
++	var stats: EnemyStats = enemy_stats
++	if stats == null:
++		stats = EnemyStats.new()
++	_spawn_tween.tween_property(sprite, "scale", stats.sprite_scale, 0.18)
++
++
++func _spawn_death_particles() -> void:
++	if ENEMY_EXPLOSION_PARTICLES_SCENE == null:
++		return
++
++	var explosion_particles := ENEMY_EXPLOSION_PARTICLES_SCENE.instantiate() as Node2D
++	if explosion_particles == null:
++		return
++
++	explosion_particles.global_position = global_position
++
++	var scene_root := get_tree().current_scene
++	if scene_root == null:
++		scene_root = get_tree().root
++
++	scene_root.add_child(explosion_particles)
+diff --git a/scripts/ui/hud.gd b/scripts/ui/hud.gd
+--- a/scripts/ui/hud.gd
++++ b/scripts/ui/hud.gd
+@@ -1,55 +1,64 @@
+-extends Node2D
+-
+-@onready var control: Control = $Control
+-@onready var hearts_container: HBoxContainer = $Control/Hearts
+-
+-var heart_tex: Texture = preload("res://assets/sprites/heartremake.png")
+-var max_hearts: int = 0
+-
+-func _ready() -> void:
+-	# Initially hide the HUD since the game boots to the Main Menu
+-	visible = false
+-
+-	# Connect signals using modern Godot 4 Callable syntax
+-	if not GlobalEventBus.hearts_changed.is_connected(_on_hearts_changed):
+-		GlobalEventBus.hearts_changed.connect(_on_hearts_changed)
+-	if not GlobalEventBus.play_requested.is_connected(_on_play_requested):
+-		GlobalEventBus.play_requested.connect(_on_play_requested)
+-	if not GlobalEventBus.main_menu_requested.is_connected(_on_main_menu_requested):
+-		GlobalEventBus.main_menu_requested.connect(_on_main_menu_requested)
+-	if not GlobalEventBus.restart_requested.is_connected(_on_restart_requested):
+-		GlobalEventBus.restart_requested.connect(_on_restart_requested)
+-
+-func _on_play_requested() -> void:
+-	visible = true
+-
+-func _on_main_menu_requested() -> void:
+-	visible = false
+-
+-func _on_restart_requested() -> void:
+-	visible = true
+-
+-func _on_hearts_changed(current: int, max_val: int) -> void:
+-	max_hearts = max_val
+-	# Clear existing heart textures
+-	for child in hearts_container.get_children():
+-		child.queue_free()
+-
+-	for i in range(max_hearts):
+-		var atlas_tex := AtlasTexture.new()
+-		atlas_tex.atlas = heart_tex
+-		
+-		# Each heart in heartremake.png is 32x32:
+-		# Left tile (0, 0, 32, 32) is the full red heart
+-		# Right tile (32, 0, 32, 32) is the empty dark red outline heart
+-		if i < current:
+-			atlas_tex.region = Rect2(0, 0, 32, 32)
+-		else:
+-			atlas_tex.region = Rect2(32, 0, 32, 32)
+-
+-		var tex := TextureRect.new()
+-		tex.texture = atlas_tex
+-		tex.custom_minimum_size = Vector2(32, 32)
+-		tex.stretch_mode = TextureRect.STRETCH_SCALE
+-		
+-		hearts_container.add_child(tex)
++extends Node2D
++
++@onready var control: Control = $Control
++@onready var hearts_container: HBoxContainer = $Control/Hearts
++
++var heart_tex: Texture = preload("res://assets/sprites/heartremake.png")
++var _heart_nodes: Array[TextureRect] = []
++
++
++func _ready() -> void:
++	# Initially hide the HUD since the game boots to the Main Menu.
++	visible = false
++
++	if not GlobalEventBus.hearts_changed.is_connected(_on_hearts_changed):
++		GlobalEventBus.hearts_changed.connect(_on_hearts_changed)
++	if not GlobalEventBus.play_requested.is_connected(_on_play_requested):
++		GlobalEventBus.play_requested.connect(_on_play_requested)
++	if not GlobalEventBus.main_menu_requested.is_connected(_on_main_menu_requested):
++		GlobalEventBus.main_menu_requested.connect(_on_main_menu_requested)
++	if not GlobalEventBus.restart_requested.is_connected(_on_restart_requested):
++		GlobalEventBus.restart_requested.connect(_on_restart_requested)
++
++
++func _on_play_requested() -> void:
++	visible = true
++
++
++func _on_main_menu_requested() -> void:
++	visible = false
++
++
++func _on_restart_requested() -> void:
++	visible = true
++
++
++func _on_hearts_changed(current: int, max_val: int) -> void:
++	var safe_max := maxi(max_val, 0)
++	var safe_current := clampi(current, 0, safe_max)
++
++	# Reuse existing TextureRect/AtlasTexture instances instead of rebuilding
++	# the entire heart row on every health update.
++	while _heart_nodes.size() < safe_max:
++		var atlas_tex := AtlasTexture.new()
++		atlas_tex.atlas = heart_tex
++
++		var heart := TextureRect.new()
++		heart.texture = atlas_tex
++		heart.custom_minimum_size = Vector2(32, 32)
++		heart.stretch_mode = TextureRect.STRETCH_SCALE
++		hearts_container.add_child(heart)
++		_heart_nodes.append(heart)
++
++	while _heart_nodes.size() > safe_max:
++		var removed := _heart_nodes.pop_back()
++		hearts_container.remove_child(removed)
++		removed.queue_free()
++
++	for i in range(_heart_nodes.size()):
++		var atlas_tex := _heart_nodes[i].texture as AtlasTexture
++		if atlas_tex == null:
++			continue
++
++		# Left tile is a full heart; right tile is the empty heart outline.
++		atlas_tex.region = Rect2(0, 0, 32, 32) if i < safe_current else Rect2(32, 0, 32, 32)
+diff --git a/scripts/singleton/score_manager.gd b/scripts/singleton/score_manager.gd
+--- a/scripts/singleton/score_manager.gd
++++ b/scripts/singleton/score_manager.gd
+@@ -1,13 +1,14 @@
+-extends Node
+-
+-var score: int = 0
+-
+-signal on_score_changed(new_score: int)
+-
+-func add_score(amount: int) -> void:
+-    score += amount
+-    emit_signal("on_score_changed", score)
+-    print("Score: %d" % score)
+-
+-func reset_score() -> void:
+-    score = 0
++extends Node
++
++var score: int = 0
++
++signal on_score_changed(new_score: int)
++
++func add_score(amount: int) -> void:
++    score += amount
++    emit_signal("on_score_changed", score)
++    print("Score: %d" % score)
++
++func reset_score() -> void:
++    score = 0
++    emit_signal("on_score_changed", score)
+diff --git a/scripts/ui/gameplay_menu_controller.gd b/scripts/ui/gameplay_menu_controller.gd
+--- a/scripts/ui/gameplay_menu_controller.gd
++++ b/scripts/ui/gameplay_menu_controller.gd
+@@ -1,230 +1,232 @@
+-extends Node2D
+-
+-const CAMERA_TRANSITION_DURATION := 0.28
+-const GAMEPLAY_ZOOM_MULTIPLIER := 1.08
+-enum GameState {MAIN_MENU, PLAYING, PAUSED, GAME_OVER}
+-
+-@onready var crt_screen: ColorRect = $CRTScreen
+-@onready var main_menu = $MainMenu
+-@onready var settings_screen = $SettingsScreen
+-@onready var credits_screen = $CreditsScreen
+-@onready var pause_menu = $PauseMenu
+-@onready var game_over_menu = $GameOverMenu
+-@onready var wave_manager = $"../wave_manager"
+-
+-var gameplay_camera: Camera2D
+-var player: Player
+-
+-var _return_screen: Control
+-var _state := GameState.MAIN_MENU
+-var _menu_camera_zoom: Vector2 = Vector2.ONE
+-var _gameplay_camera_zoom: Vector2 = Vector2.ONE
+-var _camera_tween: Tween
+-var _is_transitioning := false
+-
+-
+-func _ready() -> void:
+-	process_mode = Node.PROCESS_MODE_ALWAYS
+-	gameplay_camera = get_parent().get_node_or_null("Camera2D") as Camera2D
+-	player = get_parent().get_node_or_null("Player") as Player
+-	if gameplay_camera == null:
+-		push_warning("gameplay_menu_controller: Camera2D not found")
+-	else:
+-		_menu_camera_zoom = gameplay_camera.zoom
+-		_gameplay_camera_zoom = _menu_camera_zoom * GAMEPLAY_ZOOM_MULTIPLIER
+-	_connect_menus()
+-	_connect_gameplay()
+-	_enter_main_menu(false)
+-	_show_only(main_menu)
+-
+-
+-
+-
+-func _unhandled_input(event: InputEvent) -> void:
+-	if event.is_action_pressed("pause_menu"):
+-		if _state == GameState.PAUSED:
+-			_resume_game()
+-		elif _state == GameState.PLAYING:
+-			_open_pause_menu()
+-
+-
+-func _connect_menus() -> void:
+-	main_menu.start_requested.connect(_start_game)
+-	main_menu.settings_requested.connect(_open_settings.bind(main_menu))
+-	main_menu.credits_requested.connect(_open_credits.bind(main_menu))
+-	main_menu.quit_requested.connect(_quit_game)
+-
+-	pause_menu.resume_requested.connect(_resume_game)
+-	pause_menu.settings_requested.connect(_open_settings.bind(pause_menu))
+-	pause_menu.main_menu_requested.connect(_return_to_main_menu)
+-
+-	game_over_menu.main_menu_requested.connect(_return_to_main_menu)
+-	game_over_menu.restart_requested.connect(_restart_game)
+-
+-	settings_screen.back_requested.connect(_return_from_subscreen)
+-	settings_screen.grid_brightness_changed.connect(_set_grid_brightness)
+-	settings_screen.hud_scale_changed.connect(_set_hud_scale)
+-	settings_screen.crt_filter_changed.connect(_set_crt_filter)
+-	credits_screen.back_requested.connect(_return_from_subscreen)
+-
+-
+-func _connect_gameplay() -> void:
+-	if player == null:
+-		push_warning("gameplay_menu_controller: Player not found")
+-		return
+-	if not player.died.is_connected(_open_game_over):
+-		player.died.connect(_open_game_over)
+-
+-
+-func _start_game() -> void:
+-	if _is_transitioning:
+-		return
+-	_is_transitioning = true
+-	var exit_tween: Tween = main_menu.play_exit()
+-	_tween_camera_zoom(_gameplay_camera_zoom)
+-	if exit_tween != null:
+-		await exit_tween.finished
+-	_enter_playing()
+-	_show_only(null)
+-	_is_transitioning = false
+-
+-
+-func _open_pause_menu() -> void:
+-	_enter_paused()
+-	_show_only(pause_menu)
+-
+-
+-func _open_game_over() -> void:
+-	if _is_transitioning or _state == GameState.GAME_OVER:
+-		return
+-	_state = GameState.GAME_OVER
+-	if wave_manager != null and wave_manager.has_method("stop_game"):
+-		wave_manager.stop_game()
+-	if player != null and player.has_method("disable_input"):
+-		player.disable_input()
+-	get_tree().paused = true
+-	_show_only(game_over_menu)
+-
+-
+-func _resume_game() -> void:
+-	_enter_playing(false)
+-	_show_only(null)
+-
+-
+-func _return_to_main_menu() -> void:
+-	if _is_transitioning:
+-		return
+-	_is_transitioning = true
+-	var active_menu: Control = pause_menu if _state == GameState.PAUSED else game_over_menu
+-	var exit_tween: Tween = active_menu.play_exit()
+-	_tween_camera_zoom(_menu_camera_zoom)
+-	if exit_tween != null:
+-		await exit_tween.finished
+-	_enter_main_menu()
+-	if UpgradeManager.has_method("reset"):
+-		UpgradeManager.reset()
+-	if player != null and player.has_method("reset_for_restart"):
+-		player.reset_for_restart()
+-	_show_only(main_menu)
+-	_is_transitioning = false
+-
+-
+-func _restart_game() -> void:
+-	if _is_transitioning:
+-		return
+-	_is_transitioning = true
+-	var exit_tween: Tween = game_over_menu.play_exit()
+-	if exit_tween != null:
+-		await exit_tween.finished
+-	if UpgradeManager.has_method("reset"):
+-		UpgradeManager.reset()
+-	if player != null and player.has_method("reset_for_restart"):
+-		player.reset_for_restart()
+-	_enter_playing()
+-	_show_only(null)
+-	_is_transitioning = false
+-
+-
+-func _open_settings(return_screen: Control) -> void:
+-	_return_screen = return_screen
+-	_show_only(settings_screen)
+-
+-
+-func _open_credits(return_screen: Control) -> void:
+-	_return_screen = return_screen
+-	_show_only(credits_screen)
+-
+-
+-func _return_from_subscreen() -> void:
+-	_show_only(_return_screen)
+-
+-
+-func _quit_game() -> void:
+-	get_tree().quit()
+-
+-
+-func _show_only(screen: Control) -> void:
+-	for node in [main_menu, settings_screen, credits_screen, pause_menu, game_over_menu]:
+-		node.visible = node == screen
+-	
+-	# Hide the player HUD whenever a menu screen is active to prevent overlapping
+-	var hud = get_node_or_null("../HUD/Hud")
+-	if hud != null:
+-		hud.visible = (screen == null)
+-
+-	if screen != null and screen.has_method("play_intro"):
+-		screen.play_intro()
+-
+-
+-func _set_grid_brightness(value: float) -> void:
+-	var strength := clampf(value / 100.0, 0.1, 1.5)
+-	if is_instance_valid(crt_screen) and crt_screen.material is ShaderMaterial:
+-		var shader_material := crt_screen.material as ShaderMaterial
+-		shader_material.set_shader_parameter("overlay_color", Color(0.45, 0.95, 0.92, 0.04 + strength * 0.08))
+-		shader_material.set_shader_parameter("scanline_strength", 0.12 + strength * 0.24)
+-
+-
+-func _set_hud_scale(value: float) -> void:
+-	var scaled := clampf(value / 100.0, 0.75, 1.5)
+-	scale = Vector2.ONE * scaled
+-
+-
+-func _tween_camera_zoom(target_zoom: Vector2) -> void:
+-	if gameplay_camera == null:
+-		return
+-	if _camera_tween != null and _camera_tween.is_valid():
+-		_camera_tween.kill()
+-
+-	_camera_tween = create_tween()
+-	_camera_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+-	_camera_tween.set_trans(Tween.TRANS_QUAD)
+-	_camera_tween.set_ease(Tween.EASE_OUT)
+-	_camera_tween.tween_property(gameplay_camera, "zoom", target_zoom, CAMERA_TRANSITION_DURATION)
+-
+-
+-func _enter_main_menu(stop_wave: bool = true) -> void:
+-	_state = GameState.MAIN_MENU
+-	if stop_wave and wave_manager != null and wave_manager.has_method("stop_game"):
+-		wave_manager.stop_game()
+-	get_tree().paused = true
+-	GlobalEventBus.emit_main_menu()
+-
+-
+-func _enter_playing(start_wave: bool = true) -> void:
+-	_state = GameState.PLAYING
+-	get_tree().paused = false
+-	if start_wave and wave_manager != null and wave_manager.has_method("start_game"):
+-		wave_manager.start_game()
+-	GlobalEventBus.emit_play()
+-
+-
+-func _enter_paused() -> void:
+-	_state = GameState.PAUSED
+-	get_tree().paused = true
+-	GlobalEventBus.emit_pause()
+-
+-
+-func _set_crt_filter(enabled: bool) -> void:
+-	if is_instance_valid(crt_screen) and crt_screen.material is ShaderMaterial:
+-		var shader_material := crt_screen.material as ShaderMaterial
+-		shader_material.set_shader_parameter("crt_enabled", enabled)
++extends Node2D
++
++const CAMERA_TRANSITION_DURATION := 0.28
++const GAMEPLAY_ZOOM_MULTIPLIER := 1.08
++enum GameState {MAIN_MENU, PLAYING, PAUSED, GAME_OVER}
++
++@onready var crt_screen: ColorRect = $CRTScreen
++@onready var main_menu = $MainMenu
++@onready var settings_screen = $SettingsScreen
++@onready var credits_screen = $CreditsScreen
++@onready var pause_menu = $PauseMenu
++@onready var game_over_menu = $GameOverMenu
++@onready var wave_manager = $"../wave_manager"
++
++var gameplay_camera: Camera2D
++var player: Player
++
++var _return_screen: Control
++var _state := GameState.MAIN_MENU
++var _menu_camera_zoom: Vector2 = Vector2.ONE
++var _gameplay_camera_zoom: Vector2 = Vector2.ONE
++var _camera_tween: Tween
++var _is_transitioning := false
++
++
++func _ready() -> void:
++	process_mode = Node.PROCESS_MODE_ALWAYS
++	gameplay_camera = get_parent().get_node_or_null("Camera2D") as Camera2D
++	player = get_parent().get_node_or_null("Player") as Player
++	if gameplay_camera == null:
++		push_warning("gameplay_menu_controller: Camera2D not found")
++	else:
++		_menu_camera_zoom = gameplay_camera.zoom
++		_gameplay_camera_zoom = _menu_camera_zoom * GAMEPLAY_ZOOM_MULTIPLIER
++	_connect_menus()
++	_connect_gameplay()
++	_enter_main_menu(false)
++	_show_only(main_menu)
++
++
++
++
++func _unhandled_input(event: InputEvent) -> void:
++	if event.is_action_pressed("pause_menu"):
++		if _state == GameState.PAUSED:
++			_resume_game()
++		elif _state == GameState.PLAYING:
++			_open_pause_menu()
++
++
++func _connect_menus() -> void:
++	main_menu.start_requested.connect(_start_game)
++	main_menu.settings_requested.connect(_open_settings.bind(main_menu))
++	main_menu.credits_requested.connect(_open_credits.bind(main_menu))
++	main_menu.quit_requested.connect(_quit_game)
++
++	pause_menu.resume_requested.connect(_resume_game)
++	pause_menu.settings_requested.connect(_open_settings.bind(pause_menu))
++	pause_menu.main_menu_requested.connect(_return_to_main_menu)
++
++	game_over_menu.main_menu_requested.connect(_return_to_main_menu)
++	game_over_menu.restart_requested.connect(_restart_game)
++
++	settings_screen.back_requested.connect(_return_from_subscreen)
++	settings_screen.grid_brightness_changed.connect(_set_grid_brightness)
++	settings_screen.hud_scale_changed.connect(_set_hud_scale)
++	settings_screen.crt_filter_changed.connect(_set_crt_filter)
++	credits_screen.back_requested.connect(_return_from_subscreen)
++
++
++func _connect_gameplay() -> void:
++	if player == null:
++		push_warning("gameplay_menu_controller: Player not found")
++		return
++	if not player.died.is_connected(_open_game_over):
++		player.died.connect(_open_game_over)
++
++
++func _start_game() -> void:
++	if _is_transitioning:
++		return
++	_is_transitioning = true
++	var exit_tween: Tween = main_menu.play_exit()
++	_tween_camera_zoom(_gameplay_camera_zoom)
++	if exit_tween != null:
++		await exit_tween.finished
++	_enter_playing()
++	_show_only(null)
++	_is_transitioning = false
++
++
++func _open_pause_menu() -> void:
++	_enter_paused()
++	_show_only(pause_menu)
++
++
++func _open_game_over() -> void:
++	if _is_transitioning or _state == GameState.GAME_OVER:
++		return
++	_state = GameState.GAME_OVER
++	if wave_manager != null and wave_manager.has_method("stop_game"):
++		wave_manager.stop_game()
++	if player != null and player.has_method("disable_input"):
++		player.disable_input()
++	get_tree().paused = true
++	_show_only(game_over_menu)
++
++
++func _resume_game() -> void:
++	_enter_playing(false)
++	_show_only(null)
++
++
++func _return_to_main_menu() -> void:
++	if _is_transitioning:
++		return
++	_is_transitioning = true
++	var active_menu: Control = pause_menu if _state == GameState.PAUSED else game_over_menu
++	var exit_tween: Tween = active_menu.play_exit()
++	_tween_camera_zoom(_menu_camera_zoom)
++	if exit_tween != null:
++		await exit_tween.finished
++	_enter_main_menu()
++	if UpgradeManager.has_method("reset"):
++		UpgradeManager.reset()
++	if player != null and player.has_method("reset_for_restart"):
++		player.reset_for_restart()
++	_show_only(main_menu)
++	_is_transitioning = false
++
++
++func _restart_game() -> void:
++	if _is_transitioning:
++		return
++	_is_transitioning = true
++	var exit_tween: Tween = game_over_menu.play_exit()
++	if exit_tween != null:
++		await exit_tween.finished
++	if UpgradeManager.has_method("reset"):
++		UpgradeManager.reset()
++	if player != null and player.has_method("reset_for_restart"):
++		player.reset_for_restart()
++	_enter_playing()
++	_show_only(null)
++	_is_transitioning = false
++
++
++func _open_settings(return_screen: Control) -> void:
++	_return_screen = return_screen
++	_show_only(settings_screen)
++
++
++func _open_credits(return_screen: Control) -> void:
++	_return_screen = return_screen
++	_show_only(credits_screen)
++
++
++func _return_from_subscreen() -> void:
++	_show_only(_return_screen)
++
++
++func _quit_game() -> void:
++	get_tree().quit()
++
++
++func _show_only(screen: Control) -> void:
++	for node in [main_menu, settings_screen, credits_screen, pause_menu, game_over_menu]:
++		node.visible = node == screen
++	
++	# Hide the player HUD whenever a menu screen is active to prevent overlapping
++	var hud = get_node_or_null("../HUD/Hud")
++	if hud != null:
++		hud.visible = (screen == null)
++
++	if screen != null and screen.has_method("play_intro"):
++		screen.play_intro()
++
++
++func _set_grid_brightness(value: float) -> void:
++	var strength := clampf(value / 100.0, 0.1, 1.5)
++	if is_instance_valid(crt_screen) and crt_screen.material is ShaderMaterial:
++		var shader_material := crt_screen.material as ShaderMaterial
++		shader_material.set_shader_parameter("overlay_color", Color(0.45, 0.95, 0.92, 0.04 + strength * 0.08))
++		shader_material.set_shader_parameter("scanline_strength", 0.12 + strength * 0.24)
++
++
++func _set_hud_scale(value: float) -> void:
++	var scaled := clampf(value / 100.0, 0.75, 1.5)
++	scale = Vector2.ONE * scaled
++
++
++func _tween_camera_zoom(target_zoom: Vector2) -> void:
++	if gameplay_camera == null:
++		return
++	if _camera_tween != null and _camera_tween.is_valid():
++		_camera_tween.kill()
++
++	_camera_tween = create_tween()
++	_camera_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
++	_camera_tween.set_trans(Tween.TRANS_QUAD)
++	_camera_tween.set_ease(Tween.EASE_OUT)
++	_camera_tween.tween_property(gameplay_camera, "zoom", target_zoom, CAMERA_TRANSITION_DURATION)
++
++
++func _enter_main_menu(stop_wave: bool = true) -> void:
++	_state = GameState.MAIN_MENU
++	if stop_wave and wave_manager != null and wave_manager.has_method("stop_game"):
++		wave_manager.stop_game()
++	get_tree().paused = true
++	GlobalEventBus.emit_main_menu()
++
++
++func _enter_playing(start_wave: bool = true) -> void:
++	_state = GameState.PLAYING
++	get_tree().paused = false
++	if start_wave:
++		ScoreManager.reset_score()
++		if wave_manager != null and wave_manager.has_method("start_game"):
++			wave_manager.start_game()
++	GlobalEventBus.emit_play()
++
++
++func _enter_paused() -> void:
++	_state = GameState.PAUSED
++	get_tree().paused = true
++	GlobalEventBus.emit_pause()
++
++
++func _set_crt_filter(enabled: bool) -> void:
++	if is_instance_valid(crt_screen) and crt_screen.material is ShaderMaterial:
++		var shader_material := crt_screen.material as ShaderMaterial
++		shader_material.set_shader_parameter("crt_enabled", enabled)
+diff --git a/scripts/camera_2d.gd b/scripts/camera_2d.gd
+--- a/scripts/camera_2d.gd
++++ b/scripts/camera_2d.gd
+@@ -1,56 +1,67 @@
+-extends Camera2D
+-
+-
+-@export var shake_decay: float = 10.0
+-@export var shake_max_offset: float = 5.0
+-@export var shake_max_roll: float = 0.02
+-
+-var _shake_strength: float = 0.0
+-var _shake_time_left: float = 0.0
+-var _base_offset: Vector2 = Vector2.ZERO
+-var _base_rotation: float = 0.0
+-
+-func _ready() -> void:
+-	make_current()
+-	_base_offset = offset
+-	_base_rotation = rotation
+-
+-
+-func _process(delta: float) -> void:
+-	if _shake_time_left > 0.0:
+-		_shake_time_left = max(_shake_time_left - delta, 0.0)
+-		_shake_strength = lerpf(_shake_strength, 0.0, shake_decay * delta)
+-		var shake_amount: float = min(_shake_strength, 1.0)
+-		offset = _base_offset + Vector2(
+-			randf_range(-shake_max_offset, shake_max_offset) * shake_amount,
+-			randf_range(-shake_max_offset, shake_max_offset) * shake_amount
+-		)
+-		rotation = _base_rotation + randf_range(-shake_max_roll, shake_max_roll) * shake_amount
+-		if _shake_strength <= 0.01:
+-			_stop_shake()
+-	else:
+-		_stop_shake()
+-
+-
+-func shake(strength: float = 1.0, duration: float = 0.15) -> void:
+-	var multiplier := 1.0
+-	var config := ConfigFile.new()
+-	if config.load("user://settings.cfg") == OK:
+-		var mode = int(config.get_value("gameplay", "screen_shake", 1))
+-		if mode == 0:
+-			multiplier = 0.0
+-		elif mode == 1:
+-			multiplier = 0.4
+-		else:
+-			multiplier = 1.0
+-
+-	if multiplier > 0.0:
+-		_shake_strength = max(_shake_strength, strength * multiplier)
+-		_shake_time_left = max(_shake_time_left, duration)
+-
+-
+-func _stop_shake() -> void:
+-	offset = _base_offset
+-	rotation = _base_rotation
+-	if _shake_time_left <= 0.0:
+-		_shake_strength = 0.0
++extends Camera2D
++
++
++@export var shake_decay: float = 10.0
++@export var shake_max_offset: float = 5.0
++@export var shake_max_roll: float = 0.02
++
++var _shake_strength: float = 0.0
++var _shake_time_left: float = 0.0
++var _base_offset: Vector2 = Vector2.ZERO
++var _base_rotation: float = 0.0
++var _shake_multiplier: float = 1.0
++
++
++func _ready() -> void:
++	make_current()
++	_base_offset = offset
++	_base_rotation = rotation
++	if not GlobalEventBus.settings_applied.is_connected(_refresh_shake_setting):
++		GlobalEventBus.settings_applied.connect(_refresh_shake_setting)
++	_refresh_shake_setting()
++
++
++func _refresh_shake_setting() -> void:
++	var config := ConfigFile.new()
++	if config.load("user://settings.cfg") != OK:
++		_shake_multiplier = 1.0
++		return
++
++	match int(config.get_value("gameplay", "screen_shake", 1)):
++		0:
++			_shake_multiplier = 0.0
++		1:
++			_shake_multiplier = 0.4
++		_:
++			_shake_multiplier = 1.0
++
++
++func _process(delta: float) -> void:
++	if _shake_time_left > 0.0:
++		_shake_time_left = max(_shake_time_left - delta, 0.0)
++		_shake_strength = lerpf(_shake_strength, 0.0, shake_decay * delta)
++		var shake_amount: float = min(_shake_strength, 1.0)
++		offset = _base_offset + Vector2(
++			randf_range(-shake_max_offset, shake_max_offset) * shake_amount,
++			randf_range(-shake_max_offset, shake_max_offset) * shake_amount
++		)
++		rotation = _base_rotation + randf_range(-shake_max_roll, shake_max_roll) * shake_amount
++		if _shake_strength <= 0.01:
++			_stop_shake()
++	else:
++		_stop_shake()
++
++
++func shake(strength: float = 1.0, duration: float = 0.15) -> void:
++	if _shake_multiplier <= 0.0:
++		return
++
++	_shake_strength = max(_shake_strength, strength * _shake_multiplier)
++	_shake_time_left = max(_shake_time_left, duration)
++
++
++func _stop_shake() -> void:
++	offset = _base_offset
++	rotation = _base_rotation
++	if _shake_time_left <= 0.0:
++		_shake_strength = 0.0
+diff --git a/scripts/effects/floating_damage_number.gd b/scripts/effects/floating_damage_number.gd
+new file mode 100644
+--- /dev/null
++++ b/scripts/effects/floating_damage_number.gd
+@@ -0,0 +1,36 @@
++extends Node2D
++
++const DAMAGE_FONT: Font = preload("res://assets/fonts/PixelifySans-VariableFont_wght.ttf")
++
++@export var rise_distance: float = 16.0
++@export var lifetime: float = 0.46
++
++var _label: Label
++
++
++func _ready() -> void:
++	_label = Label.new()
++	_label.name = "DamageLabel"
++	_label.position = Vector2(-16.0, -24.0)
++	_label.size = Vector2(32.0, 18.0)
++	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
++	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
++	_label.add_theme_font_override("font", DAMAGE_FONT)
++	_label.add_theme_font_size_override("font_size", 12)
++	_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.48, 1.0))
++	_label.add_theme_color_override("font_outline_color", Color(0.12, 0.08, 0.12, 1.0))
++	_label.add_theme_constant_override("outline_size", 2)
++	add_child(_label)
++	z_index = 50
++
++
++func show_damage(amount: int) -> void:
++	if not is_instance_valid(_label):
++		return
++
++	_label.text = str(amount)
++	var tween := create_tween().set_parallel(true)
++	tween.tween_property(self, "position:y", position.y - rise_distance, lifetime) \
++		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
++	tween.tween_property(self, "modulate:a", 0.0, lifetime).set_delay(lifetime * 0.2)
++	tween.finished.connect(queue_free)
+diff --git a/scenes/floating_damage_number.tscn b/scenes/floating_damage_number.tscn
+new file mode 100644
+--- /dev/null
++++ b/scenes/floating_damage_number.tscn
+@@ -0,0 +1,6 @@
++[gd_scene load_steps=2 format=3]
++
++[ext_resource type="Script" path="res://scripts/effects/floating_damage_number.gd" id="1"]
++
++[node name="FloatingDamageNumber" type="Node2D"]
++script = ExtResource("1")
