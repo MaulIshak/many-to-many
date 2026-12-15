@@ -1,0 +1,42 @@
+diff --git a/scripts/enemy/enemy.gd b/scripts/enemy/enemy.gd
+index 70cb12f..0000000 100644
+--- a/scripts/enemy/enemy.gd
++++ b/scripts/enemy/enemy.gd
+@@ -91,7 +91,7 @@ func _physics_process(delta):
+ 	var next_path_position: Vector2 = navigation_agent.get_next_path_position()
+ 
+ 	# Calculate the velocity to move towards the next path point.
+-	var new_velocity = current_agent_position.direction_to(next_path_position) * movement_speed * delta
++	var new_velocity: Vector2 = current_agent_position.direction_to(next_path_position) * movement_speed
+ 	if navigation_agent.avoidance_enabled:
+ 		navigation_agent.set_velocity(new_velocity)
+ 	else:
+@@ -147,10 +147,12 @@ func _on_hurt_box_area_entered(area: Area2D) -> void:
+ 	if _damage_immunity_timer > 0.0:
+ 		return
+ 
+-	var projectile := area as Projectile
+-	print(area, "Taking damage...", projectile.damage)
++	var projectile := area as Projectile
+ 	if projectile == null:
+ 		return
+ 	if projectile.damage <= 0:
+ 		return
++	# Ignore deferred-deletion projectiles to prevent duplicate damage in the
++	# same frame when multiple overlap callbacks are emitted.
++	if projectile.is_queued_for_deletion():
++		return
+ 
+ 	health -= projectile.damage
+ 	_play_damage_feedback()
+@@ -186,6 +188,8 @@ func _play_damage_feedback() -> void:
+ 	if SfxManager != null:
+-		var sfx_player := SfxManager.play_sfx(HIT_DAMAGE_SFX, &"SFX", 0.0, false, false)
++		# Rate-limit repeated impacts so a dense projectile wave does not exhaust
++		# the shared audio pool with identical one-shot sounds.
++		var sfx_player := SfxManager.play_sfx_limited(HIT_DAMAGE_SFX, &"SFX", 0.0, false, true, 0.035, 4, &"enemy_hit")
+ 		if is_instance_valid(sfx_player):
+-			sfx_player.pitch_scale = 0.88
++			sfx_player.pitch_scale *= 0.88
+ 
+ 	var camera := get_viewport().get_camera_2d()
